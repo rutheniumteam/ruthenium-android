@@ -34,9 +34,9 @@ ABOUT_SETTINGS_RELATIVE_PATH = Path(
 SIGNIN_PREFS_RELATIVE_PATH = Path(
     "components/signin/internal/identity_manager/primary_account_manager.cc"
 )
-IDENTITY_DISC_RELATIVE_PATH = Path(
-    "chrome/android/java/src/org/chromium/chrome/browser/identity_disc/"
-    "IdentityDiscController.java"
+SIGNIN_BUTTON_MEDIATOR_RELATIVE_PATH = Path(
+    "chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/"
+    "toolbar/signin_button/SigninButtonMediator.java"
 )
 OMNIBOX_EDIT_MODEL_RELATIVE_PATH = Path(
     "chrome/browser/ui/omnibox/omnibox_edit_model.cc"
@@ -317,24 +317,26 @@ def patch_signin_default(source: str) -> str:
     )
 
 
-def patch_identity_disc(source: str) -> str:
+def patch_signin_button_visibility(source: str) -> str:
+    source = replace_once(
+        source,
+        "import org.chromium.components.sync.UserActionableError;\n",
+        "import org.chromium.components.sync.UserActionableError;\n"
+        "import org.chromium.components.user_prefs.UserPrefs;\n",
+        "sign-in button pref import",
+    )
     return replace_once(
         source,
-        """        if (mProfile == null) {
-            assert !mButtonData.canShow();
-            return;
-        }
-
-        ensureProfileDataCache(mProfile);""",
-        """        if (mProfile == null
-                || !UserPrefs.get(mProfile.getOriginalProfile())
-                        .getBoolean(Pref.SIGNIN_ALLOWED)) {
-            mButtonData.setCanShow(false);
-            return;
-        }
-
-        ensureProfileDataCache(mProfile);""",
-        "identity disc sign-in visibility",
+        """    void updateButtonVisibility(boolean shouldShowOnPage) {
+        mShouldShowOnPage = shouldShowOnPage;""",
+        """    void updateButtonVisibility(boolean shouldShowOnPage) {
+        // No Java constant exists for prefs::kSigninAllowed since Chromium 160.
+        boolean signinAllowed =
+                mProfile != null
+                        && UserPrefs.get(mProfile.getOriginalProfile())
+                                .getBoolean("signin.allowed");
+        mShouldShowOnPage = shouldShowOnPage && signinAllowed;""",
+        "sign-in button visibility",
     )
 
 
@@ -397,7 +399,7 @@ def text_patch_transforms():
         (ABOUT_PREFERENCES_RELATIVE_PATH, patch_about_preferences),
         (ABOUT_SETTINGS_RELATIVE_PATH, patch_about_settings),
         (SIGNIN_PREFS_RELATIVE_PATH, patch_signin_default),
-        (IDENTITY_DISC_RELATIVE_PATH, patch_identity_disc),
+        (SIGNIN_BUTTON_MEDIATOR_RELATIVE_PATH, patch_signin_button_visibility),
         (OMNIBOX_EDIT_MODEL_RELATIVE_PATH, patch_omnibox_without_vr),
         (SEARCHBOX_HANDLER_RELATIVE_PATH, patch_searchbox_without_vr),
     )

@@ -281,18 +281,26 @@ void GetCertificatePolicy() {{
             patch_chromium.patch_signin_default(signin_prefs),
         )
 
-        identity_disc = """        if (mProfile == null) {
-            assert !mButtonData.canShow();
-            return;
-        }
+        mediator = """import org.chromium.components.sync.UserActionableError;
+import org.chromium.components.signin.SigninFeatureMap;
 
-        ensureProfileDataCache(mProfile);"""
-        identity_disc = patch_chromium.patch_identity_disc(identity_disc)
-        self.assertIn("Pref.SIGNIN_ALLOWED", identity_disc)
-        self.assertIn("mButtonData.setCanShow(false)", identity_disc)
+class SigninButtonMediator {
+    private @Nullable Profile mProfile;
+
+    void updateButtonVisibility(boolean shouldShowOnPage) {
+        mShouldShowOnPage = shouldShowOnPage;
+
+        mModel.set(SigninButtonProperties.SHOULD_SHOW_ON_PAGE, mShouldShowOnPage);
+    }
+}
+"""
+        mediator = patch_chromium.patch_signin_button_visibility(mediator)
+        self.assertIn("import org.chromium.components.user_prefs.UserPrefs;", mediator)
+        self.assertIn('.getBoolean("signin.allowed");', mediator)
+        self.assertIn("shouldShowOnPage && signinAllowed", mediator)
         self.assertEqual(
-            identity_disc,
-            patch_chromium.patch_identity_disc(identity_disc),
+            mediator,
+            patch_chromium.patch_signin_button_visibility(mediator),
         )
 
     def test_cpp_icon_patches_tolerate_layout_changes(self):
@@ -406,12 +414,13 @@ void GetCertificatePolicy() {{
         signin_prefs = (
             "registry->RegisterBooleanPref(prefs::kSigninAllowed, true);\n"
         )
-        identity_disc = """        if (mProfile == null) {
-            assert !mButtonData.canShow();
-            return;
-        }
+        signin_mediator = """import org.chromium.components.sync.UserActionableError;
 
-        ensureProfileDataCache(mProfile);
+class SigninButtonMediator {
+    void updateButtonVisibility(boolean shouldShowOnPage) {
+        mShouldShowOnPage = shouldShowOnPage;
+    }
+}
 """
         omnibox = """  bool is_starred_match = IsStarredMatch(match);
   const auto& vector_icon_type = match.GetVectorIcon(is_starred_match, turl);
@@ -442,7 +451,7 @@ void GetCertificatePolicy() {{
                 patch_chromium.ABOUT_PREFERENCES_RELATIVE_PATH: about_preferences,
                 patch_chromium.ABOUT_SETTINGS_RELATIVE_PATH: about_settings,
                 patch_chromium.SIGNIN_PREFS_RELATIVE_PATH: signin_prefs,
-                patch_chromium.IDENTITY_DISC_RELATIVE_PATH: identity_disc,
+                patch_chromium.SIGNIN_BUTTON_MEDIATOR_RELATIVE_PATH: signin_mediator,
                 patch_chromium.OMNIBOX_EDIT_MODEL_RELATIVE_PATH: omnibox,
                 patch_chromium.SEARCHBOX_HANDLER_RELATIVE_PATH: searchbox,
             }

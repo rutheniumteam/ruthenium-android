@@ -5,8 +5,8 @@ trust anchor constrained to the `.ru`, `.xn--p1ai` (`.рф`), and `.su` DNS
 namespaces. The CA is not added to Android's system trust store, and it cannot
 vouch for a DNS name outside those three zones.
 
-The build is pinned to Android Stable Chromium `159.0.8154.58`, revision
-`dddaafb376caed960222ec039fe068737c3bb2db`.
+The build is pinned to Android Stable Chromium `160.0.8195.35`, revision
+`a0dd112bd0c97c7a7e6a330c33856bd93c33c089`.
 
 ## Trust boundary
 
@@ -110,7 +110,7 @@ rebuilt. Changing any build input moves the identity and rebuilds.
 
 The primary output artifact is:
 
-`artifacts/Ruthenium-159.0.8154.58-arm64-v8a.apk`
+`artifacts/Ruthenium-160.0.8195.35-arm64-v8a.apk`
 
 ## Public source publication
 
