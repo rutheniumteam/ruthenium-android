@@ -36,6 +36,11 @@ CURL_PATH = Path("/usr/bin/curl")
 # transfer cannot smuggle in different bytes.
 DOWNLOAD_ATTEMPTS = 4
 UPLOAD_ATTEMPTS = 3
+# A transient failure answer (timeout, gateway, overload) is retryable like a
+# dead stream: GitHub may have stored the asset before answering, and the
+# retry path looks for it before reposting. Auth and not-found answers are
+# not transient and fail closed on the first response.
+RETRYABLE_UPLOAD_STATUSES = frozenset({408, 429, 500, 502, 503, 504})
 # A freshly uploaded multi-hundred-megabyte asset can sit in the "starter"
 # state while GitHub finalizes it, and the Tor circuit can drop during the long
 # upload and leave it stuck there for good. Wait for it to reach "uploaded"
@@ -648,44 +653,49 @@ def ensure_asset(
     url = f"{upload_url}?{urlencode({'name': name})}"
     asset: dict[str, Any] | None = None
     for attempt in range(1, UPLOAD_ATTEMPTS + 1):
+        failure: str | None = None
         try:
             status, response = github.request(
                 "POST", url, upload=path, content_type=content_type
             )
         except subprocess.CalledProcessError as error:
-            if attempt == UPLOAD_ATTEMPTS:
-                raise ReleasePublicationError(
-                    f"uploading {name} failed after {UPLOAD_ATTEMPTS} attempts "
-                    f"(curl exit {error.returncode})"
-                ) from error
-            # The stream can die after GitHub already stored the asset, and a
-            # blind repost would then either duplicate it or be rejected. Look
-            # before uploading again.
-            landed = [
-                candidate
-                for candidate in release_assets(github, release_id)
-                if candidate.get("name") == name
-            ]
-            if landed:
-                asset = landed[0]
+            failure = f"curl exit {error.returncode}"
+        else:
+            if status == 201:
+                try:
+                    asset = json.loads(response)
+                except (UnicodeDecodeError, json.JSONDecodeError) as error:
+                    raise ReleasePublicationError(
+                        "GitHub returned invalid upload JSON"
+                    ) from error
                 break
-            print(
-                f"Upload attempt {attempt}/{UPLOAD_ATTEMPTS} of {name} failed with "
-                f"curl exit {error.returncode}; retrying",
-                flush=True,
-            )
-            continue
-        if status != 201:
+            if status not in RETRYABLE_UPLOAD_STATUSES:
+                raise ReleasePublicationError(
+                    f"GitHub returned HTTP {status} while uploading {name}"
+                )
+            failure = f"HTTP {status}"
+
+        if attempt == UPLOAD_ATTEMPTS:
             raise ReleasePublicationError(
-                f"GitHub returned HTTP {status} while uploading {name}"
+                f"uploading {name} failed after {UPLOAD_ATTEMPTS} attempts "
+                f"({failure})"
             )
-        try:
-            asset = json.loads(response)
-        except (UnicodeDecodeError, json.JSONDecodeError) as error:
-            raise ReleasePublicationError(
-                "GitHub returned invalid upload JSON"
-            ) from error
-        break
+        # The stream can die after GitHub already stored the asset, and a
+        # blind repost would then either duplicate it or be rejected. Look
+        # before uploading again.
+        landed = [
+            candidate
+            for candidate in release_assets(github, release_id)
+            if candidate.get("name") == name
+        ]
+        if landed:
+            asset = landed[0]
+            break
+        print(
+            f"Upload attempt {attempt}/{UPLOAD_ATTEMPTS} of {name} failed with "
+            f"{failure}; retrying",
+            flush=True,
+        )
 
     if not isinstance(asset, dict):
         raise ReleasePublicationError(f"GitHub returned no asset for {name}")

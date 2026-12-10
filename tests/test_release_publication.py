@@ -1,5 +1,6 @@
 import contextlib
 import hashlib
+import json
 from pathlib import Path
 import re
 import shutil
@@ -54,6 +55,26 @@ class _RecordingGitHub:
     def request(self, method, url, *, body=None, upload=None, content_type=None):
         self.calls.append((method, url))
         return 204, b""
+
+
+class _FakeUploadGitHub:
+    """GitHub double whose upload POSTs answer a scripted list of outcomes."""
+
+    def __init__(self, upload_outcomes, finalized):
+        self._outcomes = list(upload_outcomes)
+        self._finalized = finalized
+        self.uploads = 0
+
+    def json(self, method, url, *, expected, body=None):
+        return 200, self._finalized
+
+    def request(self, method, url, *, body=None, upload=None, content_type=None):
+        self.uploads += 1
+        outcome = self._outcomes.pop(0)
+        if isinstance(outcome, Exception):
+            raise outcome
+        status, response = outcome
+        return status, response
 
 
 @contextlib.contextmanager
@@ -628,6 +649,92 @@ class ReleasePublicationTest(unittest.TestCase):
         self.assertIs(sentinel, result)
         self.assertNotIn("DELETE", [method for method, _ in github.calls])
 
+    def _run_ensure_asset(self, github, listing):
+        original_assets = publish_github_release.release_assets
+        original_confirm = publish_github_release.confirm_asset
+        publish_github_release.release_assets = listing
+        publish_github_release.confirm_asset = lambda **kwargs: {"confirmed": True}
+        try:
+            return publish_github_release.ensure_asset(
+                github=github,
+                release={"id": 1, "upload_url": "u", "draft": False},
+                path=Path("/nonexistent"),
+                name="asset",
+                content_type="application/octet-stream",
+                expected_sha256="b" * 64,
+                expected_size=12,
+                workspace=Path("/nonexistent"),
+                auth_config=Path("/nonexistent"),
+            )
+        finally:
+            publish_github_release.release_assets = original_assets
+            publish_github_release.confirm_asset = original_confirm
+
+    def test_upload_retries_a_retryable_http_status(self):
+        github = _FakeUploadGitHub(
+            [
+                (408, b""),
+                (201, json.dumps({"id": 5, "name": "asset"}).encode()),
+            ],
+            {"id": 5, "state": "uploaded", "size": 12},
+        )
+        result = self._run_ensure_asset(github, lambda github, release_id: [])
+        self.assertEqual({"confirmed": True}, result)
+        self.assertEqual(2, github.uploads)
+
+    def test_upload_failure_that_is_not_retryable_fails_at_once(self):
+        github = _FakeUploadGitHub(
+            [(401, b'{"message": "Bad credentials"}')],
+            {"id": 5, "state": "uploaded", "size": 12},
+        )
+        with self.assertRaisesRegex(
+            publish_github_release.ReleasePublicationError,
+            "HTTP 401 while uploading",
+        ):
+            self._run_ensure_asset(github, lambda github, release_id: [])
+        self.assertEqual(1, github.uploads)
+
+    def test_upload_gives_up_after_the_retry_budget(self):
+        github = _FakeUploadGitHub(
+            [(503, b"")] * publish_github_release.UPLOAD_ATTEMPTS,
+            {"id": 5, "state": "uploaded", "size": 12},
+        )
+        with self.assertRaisesRegex(
+            publish_github_release.ReleasePublicationError,
+            rf"failed after {publish_github_release.UPLOAD_ATTEMPTS} attempts "
+            r"\(HTTP 503\)",
+        ):
+            self._run_ensure_asset(github, lambda github, release_id: [])
+        self.assertEqual(publish_github_release.UPLOAD_ATTEMPTS, github.uploads)
+
+    def test_upload_retry_finds_a_landed_asset_instead_of_reposting(self):
+        github = _FakeUploadGitHub(
+            [(408, b"")], {"id": 9, "state": "uploaded", "size": 12}
+        )
+        landed = [{"id": 9, "name": "asset", "state": "uploaded", "size": 12}]
+        listing_calls = []
+
+        def listing(github, release_id):
+            listing_calls.append(release_id)
+            # The initial existence check sees nothing; the look after the
+            # timed-out attempt finds the asset GitHub stored anyway.
+            return [] if len(listing_calls) == 1 else landed
+
+        result = self._run_ensure_asset(github, listing)
+        self.assertEqual({"confirmed": True}, result)
+        self.assertEqual(1, github.uploads)
+
+    def test_upload_still_retries_a_dead_stream(self):
+        github = _FakeUploadGitHub(
+            [
+                subprocess.CalledProcessError(92, "curl"),
+                (201, json.dumps({"id": 5, "name": "asset"}).encode()),
+            ],
+            {"id": 5, "state": "uploaded", "size": 12},
+        )
+        result = self._run_ensure_asset(github, lambda github, release_id: [])
+        self.assertEqual({"confirmed": True}, result)
+        self.assertEqual(2, github.uploads)
 
     def _apk_with_libs(self, root, lib_entries):
         apk = root / "fixture.apk"
